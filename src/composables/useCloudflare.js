@@ -48,10 +48,12 @@ export function useCloudflare() {
 
   // ── SEND EMAIL ───────────────────────────────────────────────────────────
 
-  async function sendEmail({ from, to, subject, body, replyTo, attachments = [] }) {
+  async function sendEmail({ from, to, cc, bcc, subject, body, replyTo, attachments = [] }) {
     const { data } = await apiClient().post('/send', {
       from,   // one of your aliases, e.g. info@yourdomain.com
-      to,
+      to,     // comma-separated list or array
+      cc,
+      bcc,
       subject,
       body,
       replyTo,
@@ -73,9 +75,9 @@ export function useCloudflare() {
 
   // ── SENT (history of emails sent through mailias) ───────────────────────
 
-  async function getSent() {
-    const { data } = await apiClient().get('/sent')
-    return data // [{ id, createdAt, from, to, replyTo, subject, body, attachmentCount }]
+  async function getSent({ q = '', limit = 50, offset = 0 } = {}) {
+    const { data } = await apiClient().get('/sent', { params: { q: q || undefined, limit, offset } })
+    return data // { items: [{ id, createdAt, from, to, replyTo, subject, body, attachmentCount }], total }
   }
 
   async function deleteSentItem(id) {

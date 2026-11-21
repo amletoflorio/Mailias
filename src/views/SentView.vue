@@ -3,8 +3,22 @@
     <div class="page-header">
       <div>
         <h2 class="page-title">{{ t('sent.title') }}</h2>
-        <p class="page-subtitle">{{ t('sent.subtitle', { n: store.items.length }) }}</p>
+        <p class="page-subtitle">
+          {{ store.query ? t('sent.results', { n: store.total }) : t('sent.subtitle', { n: store.total }) }}
+        </p>
       </div>
+    </div>
+
+    <!-- Search -->
+    <div class="sent-search">
+      <input
+        class="input"
+        type="search"
+        v-model="search"
+        :placeholder="t('sent.searchPlaceholder')"
+        autocomplete="off"
+      />
+      <button v-if="search" class="sent-search-clear" @click="search = ''" :title="t('sent.clearSearch')">✕</button>
     </div>
 
     <!-- Loading state -->
@@ -16,7 +30,7 @@
 
     <!-- Empty state -->
     <div v-else-if="!store.items.length" class="card">
-      <div class="empty">{{ t('sent.empty') }}</div>
+      <div class="empty">{{ store.query ? t('sent.noResults') : t('sent.empty') }}</div>
     </div>
 
     <!-- Sent items -->
@@ -34,6 +48,8 @@
             <div class="sent-item-meta mono">
               {{ t('sent.from') }} <span>{{ item.from }}</span> → <span>{{ item.to }}</span>
             </div>
+            <div v-if="item.cc" class="sent-item-meta mono">Cc: <span>{{ item.cc }}</span></div>
+            <div v-if="item.bcc" class="sent-item-meta mono">Bcc: <span>{{ item.bcc }}</span></div>
             <div v-if="item.replyTo && item.replyTo !== item.from" class="sent-item-meta mono">
               Reply-To: <span>{{ item.replyTo }}</span>
             </div>
@@ -48,9 +64,24 @@
         </div>
 
         <Transition name="expand">
-          <div v-if="expandedId === item.id" class="sent-item-body">{{ item.body }}</div>
+          <div v-if="expandedId === item.id" class="sent-item-expanded" @click.stop>
+            <div class="sent-item-body">{{ item.body }}</div>
+            <button class="btn btn-ghost btn-sm sent-copy-btn" @click="copyBody(item)">
+              {{ t('sent.copyBtn') }}
+            </button>
+          </div>
         </Transition>
       </div>
+
+      <button
+        v-if="store.hasMore"
+        class="btn btn-ghost btn-sm"
+        style="align-self:center;margin-top:6px"
+        :disabled="store.loadingMore"
+        @click="store.loadMore"
+      >
+        {{ store.loadingMore ? t('sent.loading') : t('sent.loadMore', { n: store.total - store.items.length }) }}
+      </button>
     </div>
 
     <!-- Delete confirmation modal -->
@@ -78,7 +109,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useSentStore } from '@/stores/sent'
 
@@ -87,9 +118,42 @@ const store = useSentStore()
 const expandedId = ref(null)
 const deleteTarget = ref(null)
 const toast = ref({ show: false, type: 'success', message: '' })
+const search = ref(store.query)
+
+let searchTimer = null
+watch(search, (v) => {
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    expandedId.value = null
+    store.fetchSent(v.trim())
+  }, 300)
+})
+onBeforeUnmount(() => clearTimeout(searchTimer))
 
 function toggle(id) {
+  // Don't collapse/expand when the click ends a text selection (e.g. selecting the subject)
+  if (window.getSelection()?.toString()) return
   expandedId.value = expandedId.value === id ? null : id
+}
+
+async function copyBody(item) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(item.body || '')
+    } else {
+      const ta = document.createElement('textarea')
+      ta.value = item.body || ''
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      ta.remove()
+    }
+    showToast('success', t('sent.copied'))
+  } catch {
+    showToast('error', t('sent.copyError'))
+  }
 }
 
 function formatDate(ts) {
@@ -113,10 +177,20 @@ async function doDelete() {
   }
 }
 
-onMounted(store.fetchSent)
+onMounted(() => store.fetchSent(search.value.trim()))
 </script>
 
 <style scoped>
+.sent-search { position: relative; margin-bottom: 14px; }
+.sent-search .input { width: 100%; padding-right: 36px; }
+.sent-search-clear {
+  position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+  background: none; border: none; color: var(--muted); cursor: pointer;
+  padding: 6px 8px; font-size: 13px;
+}
+.sent-search-clear:hover { color: var(--text); }
+.sent-search .input::-webkit-search-cancel-button { display: none; }
+
 .sent-item { cursor: pointer; transition: border-color var(--transition); }
 .sent-item--open { border-color: var(--border2); }
 .sent-item-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
@@ -125,6 +199,9 @@ onMounted(store.fetchSent)
 .sent-item-meta { font-size: 12px; color: var(--muted); }
 .sent-item-meta span { color: var(--text); }
 .sent-item-date { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+.sent-item-expanded { cursor: auto; }
+.sent-copy-btn { margin-top: 12px; }
 
 .sent-item-body {
   margin-top: 14px;

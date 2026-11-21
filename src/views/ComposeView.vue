@@ -58,9 +58,24 @@
 
         <!-- To -->
         <div class="field">
-          <label class="label">{{ t('compose.to') }}</label>
-          <input class="input" type="email" v-model="form.to" :placeholder="t('compose.toPlaceholder')" />
+          <div style="display:flex;justify-content:space-between;align-items:baseline">
+            <label class="label">{{ t('compose.to') }}</label>
+            <button v-if="!showCc" type="button" class="cc-toggle" @click="showCc = true">{{ t('compose.addCc') }}</button>
+          </div>
+          <input class="input" type="text" inputmode="email" autocomplete="email" v-model="form.to" :placeholder="t('compose.toPlaceholder')" />
         </div>
+
+        <!-- Cc / Bcc (optional, comma-separated) -->
+        <template v-if="showCc">
+          <div class="field">
+            <label class="label">Cc</label>
+            <input class="input" type="text" inputmode="email" v-model="form.cc" :placeholder="t('compose.ccPlaceholder')" />
+          </div>
+          <div class="field">
+            <label class="label">Bcc</label>
+            <input class="input" type="text" inputmode="email" v-model="form.bcc" :placeholder="t('compose.ccPlaceholder')" />
+          </div>
+        </template>
 
         <!-- Reply-To (optional) -->
         <div class="field">
@@ -154,7 +169,8 @@ const aliasStore = useAliasStore()
 const inboxStore = useInboxStore()
 const { sendEmail } = useCloudflare()
 
-const form        = ref({ from: '', to: '', replyTo: '', subject: '', body: '' })
+const form        = ref({ from: '', to: '', cc: '', bcc: '', replyTo: '', subject: '', body: '' })
+const showCc      = ref(false)
 const attachments = ref([])
 const sending     = ref(false)
 const isDragging  = ref(false)
@@ -282,7 +298,8 @@ function showToast(type, message) {
 }
 
 function clearForm() {
-  form.value = { from: '', to: '', replyTo: '', subject: '', body: '' }
+  form.value = { from: '', to: '', cc: '', bcc: '', replyTo: '', subject: '', body: '' }
+  showCc.value = false
   attachments.value = []
   aliasSearch.value = ''
 }
@@ -316,6 +333,8 @@ async function send() {
     await sendEmail({
       from: form.value.from,
       to: form.value.to,
+      cc: form.value.cc || undefined,
+      bcc: form.value.bcc || undefined,
       subject: form.value.subject,
       body: form.value.body,
       replyTo: form.value.replyTo || form.value.from,
@@ -352,6 +371,12 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.cc-toggle {
+  background: none; border: none; padding: 0;
+  color: var(--accent); font-size: 12px; cursor: pointer;
+}
+.cc-toggle:hover { text-decoration: underline; }
+
 .fade-enter-active, .fade-leave-active { transition: opacity 0.2s, transform 0.2s; }
 .fade-enter-from, .fade-leave-to { opacity: 0; transform: translateY(6px); }
 

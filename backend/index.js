@@ -51,6 +51,20 @@ db.exec(`
     attachment_count INTEGER DEFAULT 0
   )
 `)
+// Migration: CC/BCC columns (added after initial release)
+{
+  const cols = db.prepare('PRAGMA table_info(sent_items)').all().map(c => c.name)
+  if (!cols.includes('cc'))  db.exec('ALTER TABLE sent_items ADD COLUMN cc TEXT')
+  if (!cols.includes('bcc')) db.exec('ALTER TABLE sent_items ADD COLUMN bcc TEXT')
+}
+
+// Accepts "a@x.com, b@y.com" or ["a@x.com", ...]; returns a clean array of addresses
+const EMAIL_RE = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/
+function parseAddressList(v) {
+  if (!v) return []
+  const arr = Array.isArray(v) ? v : String(v).split(/[,;\n]/)
+  return [...new Set(arr.map(a => String(a).trim()).filter(Boolean))]
+}
 
 async function authenticate(req) {
   const auth  = req.headers['authorization'] || ''
@@ -154,11 +168,15 @@ async function fetchAllAliasRules() {
 }
 
 // ── SENT LOG ──────────────────────────────────────────────────────────────────
-function logSentItem({ from, to, replyTo, subject, text, attachmentCount }) {
+function logSentItem({ from, to, cc = [], bcc = [], replyTo, subject, text, attachmentCount }) {
   db.prepare(`
-    INSERT INTO sent_items (id, created_at, from_alias, "to", reply_to, subject, body, attachment_count)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(crypto.randomUUID(), Date.now(), from, to, replyTo || null, subject, text.slice(0, 20000), attachmentCount)
+    INSERT INTO sent_items (id, created_at, from_alias, "to", cc, bcc, reply_to, subject, body, attachment_count)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    crypto.randomUUID(), Date.now(), from, to.join(', '),
+    cc.length ? cc.join(', ') : null, bcc.length ? bcc.join(', ') : null,
+    replyTo || null, subject, text.slice(0, 20000), attachmentCount,
+  )
 }
 
 // ── INBOUND CAPTURE (reply-by-forward feature) ───────────────────────────────
@@ -307,9 +325,15 @@ createServer(async (req, res) => {
 
     // POST /send — with attachment support
     if (path === '/send' && req.method === 'POST') {
-      const { from, to, subject, body: text, replyTo, attachments = [] } = await readBody(req)
-      if (!from || !to || !subject || !text)
+      const { from, to: toRaw, cc: ccRaw, bcc: bccRaw, subject, body: text, replyTo, attachments = [] } = await readBody(req)
+      const to  = parseAddressList(toRaw)
+      const cc  = parseAddressList(ccRaw)
+      const bcc = parseAddressList(bccRaw)
+      if (!from || !to.length || !subject || !text)
         return send(res, 400, { error: 'Missing fields: from, to, subject, body' }, req)
+      const invalid = [...to, ...cc, ...bcc].filter(a => !EMAIL_RE.test(a))
+      if (invalid.length)
+        return send(res, 400, { error: `Invalid address: ${invalid.join(', ')}` }, req)
 
       // Option A: Resend
       if (process.env.RESEND_API_KEY) {
@@ -317,14 +341,16 @@ createServer(async (req, res) => {
           method: 'POST',
           headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            from, to: [to], subject, text, reply_to: replyTo || from,
+            from, to, subject, text, reply_to: replyTo || from,
+            cc:  cc.length  ? cc  : undefined,
+            bcc: bcc.length ? bcc : undefined,
             attachments: attachments.length
               ? attachments.map(a => ({ filename: a.filename, content: a.data }))
               : undefined,
           }),
         })
         if (!r.ok) return send(res, 502, { error: `Resend error: ${await r.text()}` }, req)
-        logSentItem({ from, to, replyTo, subject, text, attachmentCount: attachments.length })
+        logSentItem({ from, to, cc, bcc, replyTo, subject, text, attachmentCount: attachments.length })
         return send(res, 200, { sent: true, via: 'resend' }, req)
       }
 
@@ -338,33 +364,58 @@ createServer(async (req, res) => {
         })
         await transport.sendMail({
           from, to, subject, text, replyTo: replyTo || from,
+          cc:  cc.length  ? cc  : undefined,
+          bcc: bcc.length ? bcc : undefined,
           attachments: attachments.map(a => ({
             filename: a.filename,
             content:  Buffer.from(a.data, 'base64'),
             contentType: a.contentType,
           })),
         })
-        logSentItem({ from, to, replyTo, subject, text, attachmentCount: attachments.length })
+        logSentItem({ from, to, cc, bcc, replyTo, subject, text, attachmentCount: attachments.length })
         return send(res, 200, { sent: true, via: 'smtp' }, req)
       }
 
       return send(res, 501, { error: 'Set RESEND_API_KEY or SMTP_HOST in .env' }, req)
     }
 
-    // GET /sent — history of emails sent through mailias, newest first
+    // GET /sent?q=&limit=&offset= — history of emails sent through mailias, newest first.
+    // q searches subject, recipient, sender alias, reply-to and body (case-insensitive).
+    // Returns { items, total } where total is the number of matches for q.
     if (path === '/sent' && req.method === 'GET') {
-      const rows = db.prepare('SELECT * FROM sent_items ORDER BY created_at DESC LIMIT 200').all()
+      const q      = (url.searchParams.get('q') || '').trim()
+      const limit  = Math.min(Math.max(parseInt(url.searchParams.get('limit'))  || 50, 1), 500)
+      const offset = Math.max(parseInt(url.searchParams.get('offset')) || 0, 0)
+
+      let where = ''
+      const params = []
+      if (q) {
+        const terms = q.split(/\s+/).filter(Boolean).slice(0, 10)
+        where = 'WHERE ' + terms.map(() =>
+          `(subject LIKE ? ESCAPE '\\' OR "to" LIKE ? ESCAPE '\\' OR from_alias LIKE ? ESCAPE '\\' OR reply_to LIKE ? ESCAPE '\\' OR cc LIKE ? ESCAPE '\\' OR bcc LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')`
+        ).join(' AND ')
+        for (const term of terms) {
+          const like = `%${term.replace(/[\\%_]/g, c => '\\' + c)}%`
+          params.push(like, like, like, like, like, like, like)
+        }
+      }
+
+      const total = db.prepare(`SELECT COUNT(*) AS n FROM sent_items ${where}`).get(...params).n
+      const rows  = db.prepare(`SELECT * FROM sent_items ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
+        .all(...params, limit, offset)
       const items = rows.map(r => ({
         id: r.id,
         createdAt: r.created_at,
         from: r.from_alias,
         to: r.to,
+        cc: r.cc,
+        bcc: r.bcc,
         replyTo: r.reply_to,
         subject: r.subject,
         body: r.body,
         attachmentCount: r.attachment_count,
       }))
-      return send(res, 200, items, req)
+      return send(res, 200, { items, total }, req)
     }
 
     // DELETE /sent/:id — remove a sent item from the history
