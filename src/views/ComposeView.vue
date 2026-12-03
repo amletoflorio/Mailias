@@ -177,8 +177,8 @@ const isDragging  = ref(false)
 const fileInput   = ref(null)
 const toast       = ref({ show: false, type: 'success', message: '' })
 
-// Set when Compose was opened via "Reply" from an Inbox item — the source
-// item is dismissed once the reply is sent successfully.
+// Set when Compose was opened via "Reply" from an Inbox message — the backend
+// uses it for threading headers and to mark the message as replied.
 const replyingToId = ref(null)
 
 // Alias searchable dropdown state
@@ -302,19 +302,24 @@ function clearForm() {
   showCc.value = false
   attachments.value = []
   aliasSearch.value = ''
+  replyingToId.value = null
 }
 
-// ── Reply-by-forward hand-off ────────────────────────────────────────────────
+// ── Reply hand-off from Inbox ────────────────────────────────────────────────
 
 function applyPendingReply() {
   const item = inboxStore.pendingReply
   if (!item) return
-  form.value.from = item.matchedAlias || ''
-  form.value.to = item.originalFrom || ''
-  form.value.subject = item.subject ? `Re: ${item.subject}` : ''
-  form.value.body = item.body
-    ? `\n\n----- ${t('compose.originalMessage')} -----\n${item.body}`
-    : ''
+  const domain = (import.meta.env.VITE_CF_DOMAIN || '').toLowerCase()
+  form.value.from = item.alias?.endsWith(`@${domain}`) ? item.alias : ''
+  form.value.to = item.replyTo || item.from || ''
+  const subject = item.subject || ''
+  form.value.subject = /^re:/i.test(subject) ? subject : `Re: ${subject}`
+  const quoted = (item.text || '').split('\n').map(l => `> ${l}`).join('\n')
+  form.value.body = `\n\n${t('compose.quoteHeader', {
+    date: new Date(item.createdAt).toLocaleString(),
+    name: item.fromName || item.from,
+  })}\n${quoted}`
   replyingToId.value = item.id
   inboxStore.clearPendingReply()
 }
@@ -338,6 +343,7 @@ async function send() {
       subject: form.value.subject,
       body: form.value.body,
       replyTo: form.value.replyTo || form.value.from,
+      inReplyToId: replyingToId.value || undefined,
       attachments: encoded,
     })
     const n = encoded.length
@@ -348,10 +354,6 @@ async function send() {
         : t('compose.sendSuccessAttachmentsPlural', { n })
     showToast('success', msg)
     clearForm()
-    if (replyingToId.value) {
-      inboxStore.dismiss(replyingToId.value).catch(() => {})
-      replyingToId.value = null
-    }
   } catch (e) {
     showToast('error', e.response?.data?.error || t('compose.sendError'))
   } finally {

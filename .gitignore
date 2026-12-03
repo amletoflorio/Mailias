@@ -40,3 +40,4 @@ Thumbs.db
 # ── Wrangler ──────────────────────────────────────────────────────────────────
 .wrangler/
 worker/dist/
+inbound-worker/wrangler.production.toml

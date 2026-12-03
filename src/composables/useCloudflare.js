@@ -27,8 +27,8 @@ export function useCloudflare() {
     return data // [{ id, alias, destination, enabled }]
   }
 
-  async function createAlias(alias, destination) {
-    const { data } = await apiClient().post('/aliases', { alias, destination })
+  async function createAlias(alias, { destination, via }) {
+    const { data } = await apiClient().post('/aliases', { alias, destination, via })
     return data
   }
 
@@ -42,13 +42,24 @@ export function useCloudflare() {
     return data
   }
 
+  // via: 'worker' (mailias + backup copy) | 'forward' (real mailbox only)
+  async function setAliasVia(id, via) {
+    const { data } = await apiClient().patch(`/aliases/${id}`, { via })
+    return data
+  }
+
+  async function getConfig() {
+    const { data } = await apiClient().get('/config')
+    return data // { inboundEnabled, relayDestination }
+  }
+
   async function deleteAlias(id) {
     await apiClient().delete(`/aliases/${id}`)
   }
 
   // ── SEND EMAIL ───────────────────────────────────────────────────────────
 
-  async function sendEmail({ from, to, cc, bcc, subject, body, replyTo, attachments = [] }) {
+  async function sendEmail({ from, to, cc, bcc, subject, body, replyTo, inReplyToId, attachments = [] }) {
     const { data } = await apiClient().post('/send', {
       from,   // one of your aliases, e.g. info@yourdomain.com
       to,     // comma-separated list or array
@@ -57,20 +68,40 @@ export function useCloudflare() {
       subject,
       body,
       replyTo,
+      inReplyToId,
       attachments,
     })
     return data
   }
 
-  // ── INBOX (forwarded emails awaiting reply) ─────────────────────────────
+  // ── INBOX (archive of received emails) ──────────────────────────────────
 
-  async function getInbox() {
-    const { data } = await apiClient().get('/inbox')
-    return data // [{ id, createdAt, originalFrom, originalFromName, originalTo, subject, body, matchedAlias }]
+  async function getMessages({ q = '', filter = 'all', limit = 50, offset = 0 } = {}) {
+    const { data } = await apiClient().get('/messages', { params: { q: q || undefined, filter, limit, offset } })
+    return data // { items, total, unread }
   }
 
-  async function dismissInboxItem(id) {
-    await apiClient().delete(`/inbox/${id}`)
+  async function getUnreadCount() {
+    const { data } = await apiClient().get('/messages/unread')
+    return data.unread
+  }
+
+  async function getMessage(id) {
+    const { data } = await apiClient().get(`/messages/${id}`)
+    return data
+  }
+
+  async function setMessageRead(id, read) {
+    await apiClient().patch(`/messages/${id}`, { read })
+  }
+
+  async function deleteMessage(id) {
+    await apiClient().delete(`/messages/${id}`)
+  }
+
+  async function downloadAttachment(id, idx) {
+    const { data } = await apiClient().get(`/messages/${id}/attachments/${idx}`, { responseType: 'blob' })
+    return data
   }
 
   // ── SENT (history of emails sent through mailias) ───────────────────────
@@ -89,10 +120,16 @@ export function useCloudflare() {
     createAlias,
     toggleAlias,
     updateAliasDestination,
+    setAliasVia,
+    getConfig,
     deleteAlias,
     sendEmail,
-    getInbox,
-    dismissInboxItem,
+    getMessages,
+    getUnreadCount,
+    getMessage,
+    setMessageRead,
+    deleteMessage,
+    downloadAttachment,
     getSent,
     deleteSentItem,
   }

@@ -9,6 +9,7 @@ import { dirname } from 'node:path'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
 import nodemailer from 'nodemailer'
 import Database from 'better-sqlite3'
+import { createMailbox } from './mailbox.js'
 
 const PORT            = process.env.PORT          || 8787
 const CF_API_TOKEN    = process.env.CF_API_TOKEN
@@ -17,26 +18,20 @@ const OIDC_ISSUER     = process.env.OIDC_ISSUER
 const OIDC_JWKS       = process.env.OIDC_JWKS_URI
 const ALLOWED_SUB     = process.env.ALLOWED_SUB
 const INBOUND_SECRET  = process.env.INBOUND_SECRET
+// Name of the Email Worker aliases are routed to. When unset, new aliases are
+// plain forwards and nothing is captured.
+const INBOUND_WORKER    = process.env.INBOUND_WORKER || ''
+// Mailbox the Worker relays a backup copy to (same value as in its wrangler config)
+const RELAY_DESTINATION = process.env.RELAY_DESTINATION || ''
 const DB_PATH         = process.env.DB_PATH || './data/mailias.db'
 const CF_API          = 'https://api.cloudflare.com/client/v4'
 
 const JWKS = createRemoteJWKSet(new URL(OIDC_JWKS))
 
-// ── INBOX STORE (forwarded emails awaiting reply) ────────────────────────────
+// ── STORAGE ──────────────────────────────────────────────────────────────────
 mkdirSync(dirname(DB_PATH), { recursive: true })
 const db = new Database(DB_PATH)
-db.exec(`
-  CREATE TABLE IF NOT EXISTS inbox_items (
-    id TEXT PRIMARY KEY,
-    created_at INTEGER NOT NULL,
-    original_from TEXT,
-    original_from_name TEXT,
-    original_to TEXT,
-    subject TEXT,
-    body TEXT,
-    replied INTEGER DEFAULT 0
-  )
-`)
+const mailbox = createMailbox(db)
 
 // ── SENT STORE (history of emails sent through mailias) ──────────────────────
 db.exec(`
@@ -84,7 +79,37 @@ async function cfRequest(method, path, body) {
     headers: { Authorization: `Bearer ${CF_API_TOKEN}`, 'Content-Type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined,
   })
-  return res.json()
+  const data = await res.json().catch(() => null)
+  if (!data?.success) {
+    const detail = data?.errors?.map(e => `${e.message} (${e.code})`).join('; ') || `HTTP ${res.status}`
+    throw new HttpError(502, `Cloudflare: ${detail}`)
+  }
+  return data
+}
+
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status }
+}
+
+function ruleToAlias(r) {
+  const action = r.actions?.[0] || {}
+  const viaWorker = action.type === 'worker'
+  return {
+    id: r.tag,
+    alias: r.matchers?.[0]?.value || '',
+    via: viaWorker ? 'worker' : 'forward',
+    destination: viaWorker ? (RELAY_DESTINATION || action.value?.[0] || '') : (action.value?.[0] || ''),
+    enabled: r.enabled,
+  }
+}
+
+function ruleActions(via, destination) {
+  if (via === 'worker') {
+    if (!INBOUND_WORKER) throw new HttpError(400, 'INBOUND_WORKER is not configured')
+    return [{ type: 'worker', value: [INBOUND_WORKER] }]
+  }
+  if (!destination) throw new HttpError(400, 'destination is required')
+  return [{ type: 'forward', value: [destination] }]
 }
 
 // FRONTEND_URL must be set in .env, e.g. https://mailias.yourdomain.com
@@ -148,8 +173,7 @@ function buildRawEmail({ from, to, subject, body, replyTo, attachments = [] }) {
   ].filter(l => l !== null).join(CRLF)
 }
 
-// Fetch all Email Routing rules, fully paginated. Shared by GET /aliases
-// and the inbox alias-matching logic in GET /inbox.
+// Fetch all Email Routing rules, fully paginated.
 async function fetchAllAliasRules() {
   let page = 1
   let allRules = []
@@ -192,32 +216,46 @@ function timingSafeEqualStr(a, b) {
   return bufA.length === bufB.length && bufA.length > 0 && crypto.timingSafeEqual(bufA, bufB)
 }
 
+const MAX_RAW = 40 * 1024 * 1024 // Cloudflare caps inbound messages at 25 MiB
+
+async function readRaw(req) {
+  const chunks = []
+  let size = 0
+  for await (const c of req) {
+    size += c.length
+    if (size > MAX_RAW) throw new HttpError(413, 'Message too large')
+    chunks.push(c)
+  }
+  return Buffer.concat(chunks)
+}
+
+// Two payloads: message/rfc822 (an email received on an alias) or JSON (an
+// email manually forwarded to the reply@ address).
 async function handleInbound(req, res) {
   try {
     if (!INBOUND_SECRET) {
       console.warn('[inbound] INBOUND_SECRET not set in this container')
       res.writeHead(401); res.end(); return
     }
-    const provided = req.headers['x-inbound-secret'] || ''
-    if (!timingSafeEqualStr(provided, INBOUND_SECRET)) {
+    if (!timingSafeEqualStr(req.headers['x-inbound-secret'] || '', INBOUND_SECRET)) {
       console.warn('[inbound] secret mismatch — check INBOUND_SECRET matches the Worker secret')
       res.writeHead(401); res.end(); return
     }
 
-    const body = await readBody(req)
-    const { originalFrom = '', originalFromName = '', originalTo = '', subject = '', text = '' } = body
-    const id = crypto.randomUUID()
-
-    db.prepare(`
-      INSERT INTO inbox_items (id, created_at, original_from, original_from_name, original_to, subject, body, replied)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 0)
-    `).run(id, Date.now(), originalFrom, originalFromName, originalTo, subject, text.slice(0, 20000))
+    if ((req.headers['content-type'] || '').startsWith('message/rfc822')) {
+      await mailbox.storeRaw(await readRaw(req), {
+        deliveryId: req.headers['x-delivery-id'],
+        alias: req.headers['x-envelope-to'],
+      })
+    } else {
+      mailbox.storeForwarded(await readBody(req))
+    }
 
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ ok: true }))
   } catch (e) {
     console.error(e)
-    res.writeHead(500); res.end()
+    res.writeHead(e.status || 500); res.end()
   }
 }
 
@@ -248,84 +286,93 @@ createServer(async (req, res) => {
       const allRules = await fetchAllAliasRules()
       const aliases = allRules
         .filter(r => r.matchers?.[0]?.type === 'literal')  // exclude catch-all rules
-        .map(r => ({
-          id: r.tag,
-          alias: r.matchers?.[0]?.value || '',
-          destination: r.actions?.[0]?.value?.[0] || '',
-          enabled: r.enabled,
-        }))
+        .map(ruleToAlias)
         .sort((a, b) => a.alias.localeCompare(b.alias))    // ordine alfabetico
       return send(res, 200, aliases, req)
     }
 
+    if (path === '/config' && req.method === 'GET') {
+      return send(res, 200, { inboundEnabled: !!INBOUND_WORKER, relayDestination: RELAY_DESTINATION }, req)
+    }
+
     if (path === '/aliases' && req.method === 'POST') {
-      const { alias, destination } = await readBody(req)
-      if (!alias || !destination) return send(res, 400, { error: 'alias and destination are required' }, req)
-      const data = await cfRequest('POST', `/zones/${CF_ZONE_ID}/email/routing/rules`, {
+      const { alias, destination, via } = await readBody(req)
+      if (!alias) return send(res, 400, { error: 'alias is required' }, req)
+      const { result } = await cfRequest('POST', `/zones/${CF_ZONE_ID}/email/routing/rules`, {
         name: alias, enabled: true,
         matchers: [{ type: 'literal', field: 'to', value: alias }],
-        actions:  [{ type: 'forward', value: [destination] }],
+        actions: ruleActions(via, destination),
       })
-      const r = data.result
-      return send(res, 201, { id: r.tag, alias: r.matchers?.[0]?.value,
-        destination: r.actions?.[0]?.value?.[0], enabled: r.enabled }, req)
+      return send(res, 201, ruleToAlias(result), req)
     }
 
     const matchId = path.match(/^\/aliases\/([^/]+)$/)
     if (matchId && req.method === 'PATCH') {
+      const rulePath = `/zones/${CF_ZONE_ID}/email/routing/rules/${matchId[1]}`
       const updates = await readBody(req)
-      const get = await cfRequest('GET', `/zones/${CF_ZONE_ID}/email/routing/rules/${matchId[1]}`)
-      const rule = get.result
-      const patch = { ...rule }
+      const { result: rule } = await cfRequest('GET', rulePath)
+      const { name, matchers, priority } = rule
+      const patch = { name, matchers, priority, actions: rule.actions, enabled: rule.enabled }
       if (typeof updates.enabled === 'boolean') patch.enabled = updates.enabled
-      if (updates.destination) {
-        patch.actions = [{ type: 'forward', value: [updates.destination] }]
+      if (updates.via || updates.destination) {
+        patch.actions = ruleActions(updates.via, updates.destination || RELAY_DESTINATION)
       }
-      const updated = await cfRequest('PUT', `/zones/${CF_ZONE_ID}/email/routing/rules/${matchId[1]}`, patch)
-      const r = updated.result
-      return send(res, 200, {
-        enabled: r.enabled,
-        destination: r.actions?.[0]?.value?.[0] || '',
-      }, req)
+      const { result } = await cfRequest('PUT', rulePath, patch)
+      return send(res, 200, ruleToAlias(result), req)
     }
     if (matchId && req.method === 'DELETE') {
       await cfRequest('DELETE', `/zones/${CF_ZONE_ID}/email/routing/rules/${matchId[1]}`)
       return send(res, 200, { deleted: true }, req)
     }
 
-    // GET /inbox — forwarded emails awaiting reply, newest first
-    if (path === '/inbox' && req.method === 'GET') {
-      const rows = db.prepare('SELECT * FROM inbox_items WHERE replied = 0 ORDER BY created_at DESC').all()
-      let activeAliases = []
-      try {
-        const rules = await fetchAllAliasRules()
-        activeAliases = rules
-          .filter(r => r.matchers?.[0]?.type === 'literal' && r.enabled)
-          .map(r => (r.matchers[0].value || '').toLowerCase())
-      } catch (e) { console.error(e) }
-      const items = rows.map(r => ({
-        id: r.id,
-        createdAt: r.created_at,
-        originalFrom: r.original_from,
-        originalFromName: r.original_from_name,
-        originalTo: r.original_to,
-        subject: r.subject,
-        body: r.body,
-        matchedAlias: r.original_to && activeAliases.includes(r.original_to.toLowerCase()) ? r.original_to : null,
-      }))
-      return send(res, 200, items, req)
+    // ── Mailbox ──────────────────────────────────────────────────────────────
+    // GET /messages?q=&filter=all|unread|unreplied&limit=&offset=
+    if (path === '/messages' && req.method === 'GET') {
+      return send(res, 200, mailbox.list({
+        q: (url.searchParams.get('q') || '').trim(),
+        filter: url.searchParams.get('filter') || 'all',
+        limit: Math.min(Math.max(parseInt(url.searchParams.get('limit')) || 50, 1), 200),
+        offset: Math.max(parseInt(url.searchParams.get('offset')) || 0, 0),
+      }), req)
+    }
+    if (path === '/messages/unread' && req.method === 'GET') {
+      return send(res, 200, { unread: mailbox.unreadCount() }, req)
     }
 
-    // DELETE /inbox/:id — dismiss a pending item (discard, or after a reply is sent)
-    const inboxMatch = path.match(/^\/inbox\/([^/]+)$/)
-    if (inboxMatch && req.method === 'DELETE') {
-      db.prepare('DELETE FROM inbox_items WHERE id = ?').run(inboxMatch[1])
+    const attMatch = path.match(/^\/messages\/([^/]+)\/attachments\/(\d+)$/)
+    if (attMatch && req.method === 'GET') {
+      const att = mailbox.attachment(attMatch[1], Number(attMatch[2]))
+      if (!att) return send(res, 404, { error: 'Not found' }, req)
+      cors(res, req)
+      // Always a download, never rendered: the content comes from strangers
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': 'attachment',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Length': att.data.length,
+      })
+      return res.end(att.data)
+    }
+
+    const msgMatch = path.match(/^\/messages\/([^/]+)$/)
+    if (msgMatch && req.method === 'GET') {
+      const msg = mailbox.get(msgMatch[1])
+      return msg ? send(res, 200, msg, req) : send(res, 404, { error: 'Not found' }, req)
+    }
+    if (msgMatch && req.method === 'PATCH') {
+      const { read } = await readBody(req)
+      const found = mailbox.setRead(msgMatch[1], !!read)
+      return found ? send(res, 200, { read: !!read }, req) : send(res, 404, { error: 'Not found' }, req)
+    }
+    if (msgMatch && req.method === 'DELETE') {
+      mailbox.remove(msgMatch[1])
       return send(res, 200, { deleted: true }, req)
     }
 
     // POST /send — with attachment support
     if (path === '/send' && req.method === 'POST') {
-      const { from, to: toRaw, cc: ccRaw, bcc: bccRaw, subject, body: text, replyTo, attachments = [] } = await readBody(req)
+      const { from, to: toRaw, cc: ccRaw, bcc: bccRaw, subject, body: text, replyTo, inReplyToId, attachments = [] } = await readBody(req)
+      const thread = mailbox.threadHeaders(inReplyToId)
       const to  = parseAddressList(toRaw)
       const cc  = parseAddressList(ccRaw)
       const bcc = parseAddressList(bccRaw)
@@ -344,6 +391,9 @@ createServer(async (req, res) => {
             from, to, subject, text, reply_to: replyTo || from,
             cc:  cc.length  ? cc  : undefined,
             bcc: bcc.length ? bcc : undefined,
+            headers: thread
+              ? { 'In-Reply-To': thread.inReplyTo, References: thread.references }
+              : undefined,
             attachments: attachments.length
               ? attachments.map(a => ({ filename: a.filename, content: a.data }))
               : undefined,
@@ -351,6 +401,7 @@ createServer(async (req, res) => {
         })
         if (!r.ok) return send(res, 502, { error: `Resend error: ${await r.text()}` }, req)
         logSentItem({ from, to, cc, bcc, replyTo, subject, text, attachmentCount: attachments.length })
+        if (inReplyToId) mailbox.markReplied(inReplyToId)
         return send(res, 200, { sent: true, via: 'resend' }, req)
       }
 
@@ -366,6 +417,7 @@ createServer(async (req, res) => {
           from, to, subject, text, replyTo: replyTo || from,
           cc:  cc.length  ? cc  : undefined,
           bcc: bcc.length ? bcc : undefined,
+          ...thread,
           attachments: attachments.map(a => ({
             filename: a.filename,
             content:  Buffer.from(a.data, 'base64'),
@@ -373,6 +425,7 @@ createServer(async (req, res) => {
           })),
         })
         logSentItem({ from, to, cc, bcc, replyTo, subject, text, attachmentCount: attachments.length })
+        if (inReplyToId) mailbox.markReplied(inReplyToId)
         return send(res, 200, { sent: true, via: 'smtp' }, req)
       }
 
@@ -428,6 +481,6 @@ createServer(async (req, res) => {
     send(res, 404, { error: 'Not found' }, req)
   } catch (e) {
     console.error(e)
-    send(res, 500, { error: e.message }, req)
+    send(res, e.status || 500, { error: e.message }, req)
   }
 }).listen(PORT, () => console.log(`mailias backend :${PORT}`))

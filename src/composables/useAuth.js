@@ -16,9 +16,27 @@ const userManager = new UserManager({
 const user = ref(null)
 const loading = ref(true)
 
+// Silent renewal stores a new token but does not touch our ref: without these
+// listeners the app keeps sending the old token and gets 401 after an hour.
+userManager.events.addUserLoaded(u => { user.value = u })
+userManager.events.addUserUnloaded(() => { user.value = null })
+userManager.events.addAccessTokenExpired(renew) // e.g. the device was asleep
+
+async function renew() {
+  try {
+    user.value = await userManager.signinSilent()
+  } catch {
+    user.value = null
+  }
+}
+
 async function init() {
   try {
     user.value = await userManager.getUser()
+    if (user.value?.expired) {
+      if (user.value.refresh_token) await renew()
+      else user.value = null
+    }
   } finally {
     loading.value = false
   }

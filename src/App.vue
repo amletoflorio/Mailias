@@ -30,7 +30,7 @@
         </RouterLink>
         <RouterLink to="/inbox" class="nav-item" active-class="active">
           <span class="nav-icon">📥</span> {{ t('nav.inbox') }}
-          <span v-if="inboxStore.items.length" class="nav-badge">{{ inboxStore.items.length }}</span>
+          <span v-if="inboxStore.unread" class="nav-badge">{{ inboxStore.unread }}</span>
         </RouterLink>
         <RouterLink to="/sent" class="nav-item" active-class="active">
           <span class="nav-icon">📤</span> {{ t('nav.sent') }}
@@ -68,7 +68,7 @@
       <RouterLink to="/inbox" class="nav-item" active-class="active">
         <span class="nav-icon" style="position:relative">
           📥
-          <span v-if="inboxStore.items.length" class="nav-badge nav-badge--mobile">{{ inboxStore.items.length }}</span>
+          <span v-if="inboxStore.unread" class="nav-badge nav-badge--mobile">{{ inboxStore.unread }}</span>
         </span>
         <span>{{ t('nav.inbox') }}</span>
       </RouterLink>
@@ -92,7 +92,7 @@
 
 <script setup>
 import { computed, onMounted, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAuth } from '@/composables/useAuth'
 import { useInboxStore } from '@/stores/inbox'
@@ -101,6 +101,7 @@ import { setLocale } from '@/i18n'
 const { t, locale } = useI18n()
 const { isAuthenticated, profile, init, logout } = useAuth()
 const route = useRoute()
+const router = useRouter()
 const inboxStore = useInboxStore()
 
 const isPublicRoute = computed(() => route.meta.public)
@@ -117,7 +118,17 @@ function toggleLocale() {
 }
 
 onMounted(init)
-watch(isAuthenticated, (v) => { if (v) inboxStore.fetchInbox() }, { immediate: true })
+let unreadTimer = null
+watch(isAuthenticated, (v, was) => {
+  clearInterval(unreadTimer)
+  if (!v) {
+    // Session lost while the app was open
+    if (was && route.meta.requiresAuth) router.push('/login')
+    return
+  }
+  inboxStore.refreshUnread()
+  unreadTimer = setInterval(() => inboxStore.refreshUnread(), 60000)
+}, { immediate: true })
 </script>
 
 <style scoped>

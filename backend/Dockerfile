@@ -5,7 +5,7 @@ COPY package.json .
 RUN apk add --no-cache python3 make g++ \
   && npm install --omit=dev \
   && apk del python3 make g++
-COPY index.js .
+COPY index.js mailbox.js migrate-aliases.mjs ./
 ENV NODE_ENV=production
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s CMD wget -qO- http://localhost:8787/health || exit 1

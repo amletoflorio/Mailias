@@ -89,16 +89,14 @@ The backend comes in two flavours — choose one:
 - Attach files (base64 encoded, multipart MIME)
 - Supports three sending backends: **Resend**, **SMTP** (Mailgun, etc.), or **Cloudflare Workers Email**
 
-### 📥 Inbox (reply by forwarding)
-- Forward a received email from your real inbox to a dedicated address on your
-  own domain — it lands in the mailias Inbox panel
-- One click **Reply** opens Compose with To, Subject (`Re: …`, prefixes deduped)
-  and the original message pre-filled — no more retyping or losing the thread
-- **From** is auto-matched to whichever of your aliases the email originally
-  arrived on, so replies always go out with the alias, never your real address
-- Captured by a small Cloudflare Worker via Email Routing — no second domain
-  needed. See
-  [Reply by forwarding](#reply-by-forwarding-setup) below
+### 📥 Inbox (full mailbox)
+- Every email received on an alias is archived in mailias, with attachments,
+  search and unread / not-replied filters
+- The original is also relayed to your real mailbox, which becomes a backup
+- Reply in one click from the alias that received the email, in the same thread
+- HTML emails open in a sandbox with remote images blocked by default
+- Setup: [Mailbox](#mailbox-setup) below. Emails that never passed through an
+  alias can still be added with [Reply by forwarding](#reply-by-forwarding-setup)
 
 ### 📤 Sent
 - Every email sent through mailias (Compose or Reply) is logged locally
@@ -260,6 +258,30 @@ Copy the Worker URL (e.g. `https://mailias-api.yourusername.workers.dev`) → se
 
 ---
 
+## Mailbox (setup)
+
+Aliases are routed to the Worker in `inbound-worker/`, which relays each email
+to your real mailbox and then posts the raw message to the backend. If the
+backend is offline the backup copy still arrives, but that email is not added
+to mailias later. Messages are stored unencrypted in the SQLite database, so
+include `data/` in your backups.
+
+1. Follow [Reply by forwarding](#reply-by-forwarding-setup) to deploy the Worker.
+   Copy `wrangler.toml` to `wrangler.production.toml` (gitignored), put your real
+   values there and run `wrangler deploy -c wrangler.production.toml`.
+   `RELAY_DESTINATION` must be a verified Email Routing destination address.
+2. Route one test alias to the Worker and check that an email reaches **both**
+   your real mailbox and mailias.
+3. Set `INBOUND_WORKER=mailias-inbound` and `RELAY_DESTINATION` in `.env`, then
+   `docker compose up -d backend`. New aliases now use the Worker by default.
+4. Move the existing aliases (the original rules are saved in `data/`):
+
+```bash
+docker exec mailias-backend node migrate-aliases.mjs            # dry run
+docker exec mailias-backend node migrate-aliases.mjs --apply
+docker exec mailias-backend node migrate-aliases.mjs --rollback /app/data/rules-backup-XXXX.json
+```
+
 ## Reply by forwarding (setup)
 
 This lets you forward a received email from your real inbox (e.g. Tuta) to a
@@ -412,6 +434,8 @@ All variables live in a single `.env` file at the project root. The Docker Compo
 | `SMTP_PASS` | ⚠️ | SMTP password |
 | `RESEND_API_KEY` | ⚠️ | [Resend](https://resend.com) API key — alternative to SMTP |
 | `INBOUND_SECRET` | ☑️ | Shared secret with `inbound-worker/` — required only for the [reply-by-forwarding](#reply-by-forwarding-setup) Inbox feature. Generate with `openssl rand -hex 32` |
+| `INBOUND_WORKER` | ☑️ | Name of the deployed inbound Worker. Set it only after testing the Worker: new aliases are then routed to it. See [Mailbox](#mailbox-setup) |
+| `RELAY_DESTINATION` | ☑️ | Mailbox receiving the backup copy; must match the Worker's `RELAY_DESTINATION` |
 | `DB_PATH` | ☑️ | Path to the SQLite file backing the Inbox feature. Defaults to `./data/mailias.db`; set to `/app/data/mailias.db` in Docker (already set in `docker-compose.yaml`) |
 
 > ⚠️ At least one of `SMTP_HOST` or `RESEND_API_KEY` must be set for email sending to work. If both are set, Resend takes precedence.
@@ -487,7 +511,7 @@ mailias/
 │   │   └── it.js                  # Italian strings
 │   ├── stores/
 │   │   ├── aliases.js             # Pinia store for alias state
-│   │   ├── inbox.js               # Pinia store for pending forwarded emails
+│   │   ├── inbox.js               # Pinia store for received emails
 │   │   └── sent.js                # Pinia store for the sent-emails history
 │   ├── router/
 │   │   └── index.js               # Vue Router with auth guard
@@ -496,7 +520,7 @@ mailias/
 │       ├── CallbackView.vue       # OIDC redirect callback handler
 │       ├── AliasesView.vue        # Alias list and management
 │       ├── ComposeView.vue        # Email composer with attachment support
-│       ├── InboxView.vue          # Forwarded emails awaiting reply
+│       ├── InboxView.vue          # Received emails: list, reader, reply
 │       └── SentView.vue           # History of emails sent through mailias
 ├── backend/
 │   ├── index.js                   # Node.js HTTP server (API proxy)
@@ -506,7 +530,7 @@ mailias/
 │   ├── index.js                   # Cloudflare Worker (alternative backend)
 │   └── wrangler.toml              # Wrangler configuration
 ├── inbound-worker/
-│   ├── index.js                   # Cloudflare Worker: parses forwarded emails, POSTs to backend
+│   ├── index.js                   # Cloudflare Worker: relays emails, POSTs them to backend
 │   ├── package.json               # postal-mime dependency
 │   └── wrangler.toml              # Wrangler configuration
 ├── frontend/
@@ -550,8 +574,13 @@ The backend exposes a small REST API, protected by Bearer token (Pocket ID JWT).
 | `PATCH` | `/aliases/:id` | Update enabled state or destination |
 | `DELETE` | `/aliases/:id` | Delete an alias |
 | `POST` | `/send` | Send an email from an alias |
-| `GET` | `/inbox` | List forwarded emails awaiting reply |
-| `DELETE` | `/inbox/:id` | Dismiss a pending inbox item |
+| `GET` | `/config` | Whether the mailbox is enabled, and the backup address |
+| `GET` | `/messages` | List received emails (`q`, `filter`, `limit`, `offset`) |
+| `GET` | `/messages/unread` | Unread count |
+| `GET` | `/messages/:id` | Full message |
+| `PATCH` | `/messages/:id` | Mark read or unread |
+| `DELETE` | `/messages/:id` | Delete a message |
+| `GET` | `/messages/:id/attachments/:idx` | Download an attachment |
 | `POST` | `/inbound` | Called by `inbound-worker/` — not Bearer-protected, verified via shared secret header instead. See [Reply by forwarding](#reply-by-forwarding-setup) |
 | `GET` | `/sent` | History of emails sent through mailias (most recent 200) |
 | `DELETE` | `/sent/:id` | Remove an item from the sent history |
@@ -571,7 +600,7 @@ The backend exposes a small REST API, protected by Bearer token (Pocket ID JWT).
 
 ### How do I reply to an email I received?
 
-Mailias is a **sender**, not a full email client — it doesn't read your inbox on its own. When someone writes to one of your aliases, the message is forwarded by Cloudflare to your real inbox. Two ways to reply from there:
+With the [mailbox](#mailbox-setup) enabled, open the email in **Inbox** and click **Reply**. Without it, Cloudflare forwards messages straight to your real inbox and there are two ways to reply from there:
 
 **Fastest — forward it into mailias** (requires the [reply-by-forwarding setup](#reply-by-forwarding-setup)):
 

@@ -43,6 +43,8 @@ services:
       SMTP_USER:            ${SMTP_USER:-}
       SMTP_PASS:            ${SMTP_PASS:-}
       INBOUND_SECRET:       ${INBOUND_SECRET:-}
+      INBOUND_WORKER:       ${INBOUND_WORKER:-}
+      RELAY_DESTINATION:    ${RELAY_DESTINATION:-}
       DB_PATH:              /app/data/mailias.db
     volumes:
       - ./data:/app/data

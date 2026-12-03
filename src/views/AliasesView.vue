@@ -27,7 +27,11 @@
               <span class="input-suffix">@{{ domain }}</span>
             </div>
           </div>
-          <div class="field">
+          <label v-if="store.config.inboundEnabled" class="via-check">
+            <input type="checkbox" v-model="newAlias.viaWorker" />
+            {{ t('aliases.viaWorkerLabel', { dest: store.config.relayDestination }) }}
+          </label>
+          <div v-if="!useWorker" class="field">
             <label class="label">{{ t('aliases.destinationLabel') }}</label>
             <input class="input" type="email" v-model="newAlias.destination" :placeholder="t('aliases.destinationPlaceholder')" />
           </div>
@@ -107,11 +111,17 @@
                 </div>
                 <div v-else class="dest-display" @click="startEdit(alias)">
                   <span v-html="highlight(alias.destination)"></span>
-                  <svg class="edit-pencil" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>
+                  <svg v-if="alias.via !== 'worker'" class="edit-pencil" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>
                 </div>
               </td>
 
               <td class="col-status">
+                <button
+                  v-if="store.config.inboundEnabled || alias.via === 'worker'"
+                  class="badge via-badge" :class="alias.via === 'worker' ? 'badge-on' : 'badge-off'"
+                  :title="t('aliases.viaToggleTitle')" :disabled="!store.config.inboundEnabled"
+                  @click="toggleVia(alias)"
+                >{{ alias.via === 'worker' ? 'mailias' : t('aliases.viaForward') }}</button>
                 <button
                   class="badge"
                   :class="alias.enabled ? 'badge-on' : 'badge-off'"
@@ -136,6 +146,12 @@
         <div v-for="alias in filteredAliases" :key="alias.id" class="alias-card">
           <span class="alias-card-addr" v-html="highlight(alias.alias)"></span>
           <div class="alias-card-badge">
+            <button
+                  v-if="store.config.inboundEnabled || alias.via === 'worker'"
+                  class="badge via-badge" :class="alias.via === 'worker' ? 'badge-on' : 'badge-off'"
+                  :title="t('aliases.viaToggleTitle')" :disabled="!store.config.inboundEnabled"
+                  @click="toggleVia(alias)"
+                >{{ alias.via === 'worker' ? 'mailias' : t('aliases.viaForward') }}</button>
             <button
               class="badge"
               :class="alias.enabled ? 'badge-on' : 'badge-off'"
@@ -164,7 +180,7 @@
           <template v-else>
             <div class="alias-card-dest dest-display" @click="startEdit(alias)">
               <span v-html="'→ ' + highlight(alias.destination)"></span>
-              <svg class="edit-pencil" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>
+              <svg v-if="alias.via !== 'worker'" class="edit-pencil" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>
             </div>
             <div class="alias-card-actions">
               <button class="btn-icon-danger" @click="confirmDelete(alias)" :title="t('aliases.deleteTitle')">
@@ -214,7 +230,7 @@ const showForm     = ref(false)
 const creating     = ref(false)
 const deleteTarget = ref(null)
 const toast        = ref({ show: false, type: 'success', message: '' })
-const newAlias     = ref({ local: '', destination: '' })
+const newAlias     = ref({ local: '', destination: '', viaWorker: true })
 const search       = ref('')
 
 // Inline edit state
@@ -227,7 +243,8 @@ const saving       = ref(null)   // id of the alias being saved
 const editInputDesktop = ref(null)
 const editInputMobile  = ref(null)
 
-const canCreate = computed(() => newAlias.value.local.trim() && newAlias.value.destination.trim())
+const useWorker = computed(() => store.config.inboundEnabled && newAlias.value.viaWorker)
+const canCreate = computed(() => newAlias.value.local.trim() && (useWorker.value || newAlias.value.destination.trim()))
 
 const filteredAliases = computed(() => {
   const q = search.value.trim().toLowerCase()
@@ -255,6 +272,7 @@ function showToast(type, message) {
 // ── Inline destination edit ───────────────────────────────────────────────────
 
 function startEdit(alias) {
+  if (alias.via === 'worker') return // backup address is set in the Worker, not per alias
   editing.value = alias.id
   editValue.value = alias.destination
   editOriginal.value = alias.destination
@@ -309,8 +327,10 @@ async function addAlias() {
   creating.value = true
   try {
     const full = `${newAlias.value.local.trim()}@${domain}`
-    await store.addAlias(full, newAlias.value.destination.trim())
-    newAlias.value = { local: '', destination: '' }
+    await store.addAlias(full, useWorker.value
+      ? { via: 'worker' }
+      : { via: 'forward', destination: newAlias.value.destination.trim() })
+    newAlias.value = { local: '', destination: '', viaWorker: true }
     showForm.value = false
     showToast('success', t('aliases.createSuccess'))
   } catch (e) {
@@ -323,8 +343,17 @@ async function addAlias() {
 async function toggleAlias(alias) {
   try {
     await store.toggle(alias.id, !alias.enabled)
-  } catch {
-    showToast('error', t('aliases.toggleError'))
+  } catch (e) {
+    showToast('error', e.response?.data?.error || t('aliases.toggleError'))
+  }
+}
+
+async function toggleVia(alias) {
+  try {
+    await store.setVia(alias.id, alias.via === 'worker' ? 'forward' : 'worker')
+    showToast('success', t('aliases.viaSuccess'))
+  } catch (e) {
+    showToast('error', e.response?.data?.error || t('aliases.updateError'))
   }
 }
 
@@ -334,8 +363,8 @@ async function doDelete() {
   try {
     await store.remove(deleteTarget.value.id)
     showToast('success', t('aliases.deleteSuccess'))
-  } catch {
-    showToast('error', t('aliases.deleteError'))
+  } catch (e) {
+    showToast('error', e.response?.data?.error || t('aliases.deleteError'))
   } finally {
     deleteTarget.value = null
   }
@@ -345,6 +374,8 @@ onMounted(store.fetchAliases)
 </script>
 
 <style scoped>
+.via-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text2); cursor: pointer; }
+.via-badge { border: none; cursor: pointer; margin-right: 6px; }
 .slide-enter-active, .slide-leave-active { transition: all 0.2s ease; }
 .slide-enter-from, .slide-leave-to { opacity: 0; transform: translateY(-8px); }
 .fade-enter-active, .fade-leave-active { transition: opacity 0.2s; }

@@ -6,15 +6,10 @@
  * zone via Email Routing. Two distinct roles, dispatched by the envelope
  * recipient (message.to):
  *
- * 1. Alias addresses (e.g. shop@yourdomain.com) — the normal path for every
- *    incoming alias email. The raw MIME is parsed directly with postal-mime,
- *    so the real sender comes straight from the RFC822 From/Subject headers
- *    — no guessing from quoted forward text. The clean fields are POSTed to
- *    the mailias backend (so the email shows up in the mailias Inbox ready
- *    to reply to), and the original message is relayed unmodified to your
- *    real mailbox via message.forward(). Capture is best-effort and never
- *    blocks or risks the forward — a bug here must never cause a real email
- *    (bank, shop, etc.) to be dropped.
+ * 1. Alias addresses (e.g. shop@yourdomain.com) — the normal path. The
+ *    original message is relayed unmodified to your real mailbox as a backup,
+ *    then its raw MIME is POSTed to the mailias backend, which archives it in
+ *    the mailias Inbox. Capture is best-effort and never blocks the relay.
  *
  * 2. REPLY_ADDRESS (e.g. reply@yourdomain.com) — manual fallback for emails
  *    that never passed through an alias rule (e.g. something forwarded from
@@ -109,10 +104,32 @@ async function handleReplyAddress(message, env) {
   }
 }
 
-// Alias path: read real MIME headers directly, capture, then relay the
-// original message unchanged to the real mailbox. The relay must happen
-// regardless of whether capture succeeds — losing a real email is far worse
-// than missing a mailias Inbox entry.
+// Alias path: relay the original message to the real mailbox, then hand the
+// raw MIME to the mailias backend, which parses and archives it. The relay
+// comes first and never depends on the backend: if the server at home is
+// offline, the backup copy still arrives.
+async function postRaw(rawBytes, message, env) {
+  const headers = {
+    'Content-Type': 'message/rfc822',
+    'X-Inbound-Secret': env.INBOUND_SECRET,
+    'X-Envelope-To': message.to || '',
+    'X-Delivery-Id': crypto.randomUUID(), // same id on every retry, so no duplicates
+  }
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const res = await fetch(env.BACKEND_URL, {
+        method: 'POST', headers, body: rawBytes, signal: AbortSignal.timeout(8000),
+      })
+      if (res.ok) return
+      console.error(`mailias backend rejected message (attempt ${attempt}):`, res.status)
+      if (res.status < 500) return
+    } catch (err) {
+      console.error(`mailias backend unreachable (attempt ${attempt}):`, err)
+    }
+    if (attempt < 3) await new Promise(r => setTimeout(r, 1500))
+  }
+}
+
 async function handleAliasAddress(message, env, ctx) {
   let rawBytes = null
   try {
@@ -121,21 +138,9 @@ async function handleAliasAddress(message, env, ctx) {
     console.error('inbound worker: failed to read raw message for capture:', err)
   }
 
-  if (rawBytes) {
-    const capture = (async () => {
-      const parsed = await PostalMime.parse(rawBytes)
-      await postInbound({
-        originalFrom: parsed.from?.address || '',
-        originalFromName: parsed.from?.name || parsed.from?.address || '',
-        originalTo: message.to || '',
-        subject: cleanSubject(parsed.subject || ''),
-        text: parsed.text || parsed.html || '',
-      }, env)
-    })().catch(err => console.error('inbound worker: alias capture failed:', err))
-    ctx.waitUntil(capture)
-  }
-
   await message.forward(env.RELAY_DESTINATION)
+
+  if (rawBytes) ctx.waitUntil(postRaw(rawBytes, message, env))
 }
 
 export default {
