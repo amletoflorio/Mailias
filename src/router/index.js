@@ -4,7 +4,8 @@ import { useAuth } from '@/composables/useAuth'
 
 import LoginView from '@/views/LoginView.vue'
 import CallbackView from '@/views/CallbackView.vue'
-import ComposeView from '@/views/ComposeView.vue'
+// Compose pulls in the rich-text editor (~400 KB): load it on demand
+const ComposeView = () => import('@/views/ComposeView.vue')
 import AliasesView from '@/views/AliasesView.vue'
 import InboxView from '@/views/InboxView.vue'
 import SentView from '@/views/SentView.vue'

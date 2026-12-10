@@ -266,11 +266,15 @@ export default {
       if (path === '/send' && req.method === 'POST') {
         const payload = await req.json()
         const { from, to, subject, body: text, replyTo, attachments = [] } = payload
+        const html = typeof payload.html === 'string' && payload.html.trim() ? payload.html : undefined
+        const inlineImages = html && Array.isArray(payload.inlineImages)
+          ? payload.inlineImages.filter(i => i?.cid && i?.data && /^image\//i.test(i.contentType || '') && html.includes(`cid:${i.cid}`))
+          : []
 
         if (!from || !to || !subject || !text)
           return json({ error: 'Required fields: from, to, subject, body' }, 400, req, env)
 
-        const raw = buildRawEmail({ from, to, subject, body: text, replyTo, attachments })
+        const raw = buildRawEmail({ from, to, subject, body: text, html, inlineImages, replyTo, attachments })
 
         if (!env.EMAIL) {
           // Fallback: MailChannels with attachments
@@ -279,7 +283,13 @@ export default {
             type:        a.contentType,
             disposition: 'attachment',
             content:     a.data,  // base64
-          }))
+          })).concat(inlineImages.map(i => ({
+            filename:    i.filename,
+            type:        i.contentType,
+            disposition: 'inline',
+            content_id:  i.cid,
+            content:     i.data,
+          })))
           const mcRes = await fetch('https://api.mailchannels.net/tx/v1/send', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -288,7 +298,7 @@ export default {
               from:     { email: from },
               reply_to: replyTo ? { email: replyTo } : undefined,
               subject,
-              content:     [{ type: 'text/plain', value: text }],
+              content:     [{ type: 'text/plain', value: text }, ...(html ? [{ type: 'text/html', value: html }] : [])],
               attachments: mcAttachments.length ? mcAttachments : undefined,
             }),
           })
@@ -316,59 +326,63 @@ export default {
 
 // ── HELPERS ───────────────────────────────────────────────────────────────────
 
-function buildRawEmail({ from, to, subject, body, replyTo, attachments = [] }) {
+// Builds a MIME message: multipart/mixed > multipart/related > multipart/alternative
+// (text + html) + inline cid images, then regular attachments. Each layer is only
+// added when needed, so a plain-text email without attachments stays text/plain.
+function buildRawEmail({ from, to, subject, body, html, inlineImages = [], replyTo, attachments = [] }) {
   const CRLF = '\r\n'
-
-  if (!attachments.length) {
-    // Simple text/plain
-    return [
-      `From: ${from}`,
-      `To: ${to}`,
-      `Subject: ${subject}`,
-      replyTo ? `Reply-To: ${replyTo}` : null,
-      `MIME-Version: 1.0`,
-      `Content-Type: text/plain; charset=UTF-8`,
-      ``,
-      body,
-    ].filter(l => l !== null).join(CRLF)
+  const b64 = (str) => {
+    const bytes = new TextEncoder().encode(str)
+    let bin = ''
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+    return btoa(bin)
   }
-
-  // multipart/mixed
-  const boundary = `----=_Part_${Date.now()}_${Math.random().toString(36).slice(2)}`
-  const parts = []
-
-  // Text body part
-  parts.push([
-    `--${boundary}`,
-    `Content-Type: text/plain; charset=UTF-8`,
-    `Content-Transfer-Encoding: quoted-printable`,
-    ``,
-    body,
-  ].join(CRLF))
-
-  // Attachments
-  for (const att of attachments) {
-    parts.push([
-      `--${boundary}`,
-      `Content-Type: ${att.contentType}; name="${att.filename}"`,
-      `Content-Transfer-Encoding: base64`,
-      `Content-Disposition: attachment; filename="${att.filename}"`,
-      ``,
-      // Split base64 into 76-character lines (RFC 2045)
-      att.data.match(/.{1,76}/g).join(CRLF),
-    ].join(CRLF))
+  const wrap76 = (data) => (data.match(/.{1,76}/g) || []).join(CRLF)
+  const boundary = (tag) => `----=_${tag}_${Date.now()}_${Math.random().toString(36).slice(2)}`
+  const multipart = (type, parts) => {
+    const b = boundary(type)
+    return {
+      headers: [`Content-Type: multipart/${type}; boundary="${b}"`],
+      body: parts.map(p => `--${b}${CRLF}${p.headers.join(CRLF)}${CRLF}${CRLF}${p.body}`).join(CRLF) + `${CRLF}--${b}--`,
+    }
   }
+  const textPart = (mime, content) => ({
+    headers: [`Content-Type: ${mime}; charset=UTF-8`, 'Content-Transfer-Encoding: base64'],
+    body: wrap76(b64(content)),
+  })
 
-  parts.push(`--${boundary}--`)
+  let root = textPart('text/plain', body)
+  if (html) root = multipart('alternative', [root, textPart('text/html', html)])
+  if (html && inlineImages.length) {
+    root = multipart('related', [root, ...inlineImages.map(i => ({
+      headers: [
+        `Content-Type: ${i.contentType}; name="${i.filename}"`,
+        'Content-Transfer-Encoding: base64',
+        `Content-ID: <${i.cid}>`,
+        `Content-Disposition: inline; filename="${i.filename}"`,
+      ],
+      body: wrap76(i.data),
+    }))])
+  }
+  if (attachments.length) {
+    root = multipart('mixed', [root, ...attachments.map(att => ({
+      headers: [
+        `Content-Type: ${att.contentType}; name="${att.filename}"`,
+        'Content-Transfer-Encoding: base64',
+        `Content-Disposition: attachment; filename="${att.filename}"`,
+      ],
+      body: wrap76(att.data),
+    }))])
+  }
 
   return [
     `From: ${from}`,
     `To: ${to}`,
     `Subject: ${subject}`,
     replyTo ? `Reply-To: ${replyTo}` : null,
-    `MIME-Version: 1.0`,
-    `Content-Type: multipart/mixed; boundary="${boundary}"`,
-    ``,
-    parts.join(CRLF),
+    'MIME-Version: 1.0',
+    ...root.headers,
+    '',
+    root.body,
   ].filter(l => l !== null).join(CRLF)
 }

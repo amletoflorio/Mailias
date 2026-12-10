@@ -51,6 +51,7 @@ db.exec(`
   const cols = db.prepare('PRAGMA table_info(sent_items)').all().map(c => c.name)
   if (!cols.includes('cc'))  db.exec('ALTER TABLE sent_items ADD COLUMN cc TEXT')
   if (!cols.includes('bcc')) db.exec('ALTER TABLE sent_items ADD COLUMN bcc TEXT')
+  if (!cols.includes('body_html')) db.exec('ALTER TABLE sent_items ADD COLUMN body_html TEXT')
 }
 
 // Accepts "a@x.com, b@y.com" or ["a@x.com", ...]; returns a clean array of addresses
@@ -192,15 +193,31 @@ async function fetchAllAliasRules() {
 }
 
 // ── SENT LOG ──────────────────────────────────────────────────────────────────
-function logSentItem({ from, to, cc = [], bcc = [], replyTo, subject, text, attachmentCount }) {
+const MAX_LOGGED_HTML = 500 * 1024
+
+function logSentItem({ from, to, cc = [], bcc = [], replyTo, subject, text, html, attachmentCount }) {
+  // Inline (cid:) images are not stored: swap them for a small placeholder.
+  let storedHtml = html
+    ? html.replace(/<img\b[^>]*\bsrc\s*=\s*["']cid:[^"']*["'][^>]*>/gi, '<span style="color:#888">[image]</span>')
+    : null
+  if (storedHtml && storedHtml.length > MAX_LOGGED_HTML) storedHtml = null
   db.prepare(`
-    INSERT INTO sent_items (id, created_at, from_alias, "to", cc, bcc, reply_to, subject, body, attachment_count)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO sent_items (id, created_at, from_alias, "to", cc, bcc, reply_to, subject, body, body_html, attachment_count)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     crypto.randomUUID(), Date.now(), from, to.join(', '),
     cc.length ? cc.join(', ') : null, bcc.length ? bcc.join(', ') : null,
-    replyTo || null, subject, text.slice(0, 20000), attachmentCount,
+    replyTo || null, subject, text.slice(0, 20000), storedHtml, attachmentCount,
   )
+}
+
+// Inline images posted by the editor: [{ cid, filename, contentType, data(base64) }]
+function cleanInlineImages(list, html) {
+  if (!html || !Array.isArray(list)) return []
+  return list.filter(i =>
+    i && typeof i.cid === 'string' && /^[\w.@-]{1,200}$/.test(i.cid) &&
+    typeof i.data === 'string' && /^image\/[\w.+-]+$/i.test(i.contentType || '') &&
+    html.includes(`cid:${i.cid}`))
 }
 
 // ── INBOUND CAPTURE (reply-by-forward feature) ───────────────────────────────
@@ -371,7 +388,9 @@ createServer(async (req, res) => {
 
     // POST /send — with attachment support
     if (path === '/send' && req.method === 'POST') {
-      const { from, to: toRaw, cc: ccRaw, bcc: bccRaw, subject, body: text, replyTo, inReplyToId, attachments = [] } = await readBody(req)
+      const { from, to: toRaw, cc: ccRaw, bcc: bccRaw, subject, body: text, html: htmlRaw, inlineImages: inlineRaw, replyTo, inReplyToId, attachments = [] } = await readBody(req)
+      const html = typeof htmlRaw === 'string' && htmlRaw.trim() ? htmlRaw : undefined
+      const inlineImages = cleanInlineImages(inlineRaw, html)
       const thread = mailbox.threadHeaders(inReplyToId)
       const to  = parseAddressList(toRaw)
       const cc  = parseAddressList(ccRaw)
@@ -388,19 +407,22 @@ createServer(async (req, res) => {
           method: 'POST',
           headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            from, to, subject, text, reply_to: replyTo || from,
+            from, to, subject, text, html, reply_to: replyTo || from,
             cc:  cc.length  ? cc  : undefined,
             bcc: bcc.length ? bcc : undefined,
             headers: thread
               ? { 'In-Reply-To': thread.inReplyTo, References: thread.references }
               : undefined,
-            attachments: attachments.length
-              ? attachments.map(a => ({ filename: a.filename, content: a.data }))
+            attachments: attachments.length || inlineImages.length
+              ? [
+                  ...attachments.map(a => ({ filename: a.filename, content: a.data })),
+                  ...inlineImages.map(i => ({ filename: i.filename, content: i.data, content_type: i.contentType, content_id: i.cid })),
+                ]
               : undefined,
           }),
         })
         if (!r.ok) return send(res, 502, { error: `Resend error: ${await r.text()}` }, req)
-        logSentItem({ from, to, cc, bcc, replyTo, subject, text, attachmentCount: attachments.length })
+        logSentItem({ from, to, cc, bcc, replyTo, subject, text, html, attachmentCount: attachments.length })
         if (inReplyToId) mailbox.markReplied(inReplyToId)
         return send(res, 200, { sent: true, via: 'resend' }, req)
       }
@@ -414,17 +436,26 @@ createServer(async (req, res) => {
           auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
         })
         await transport.sendMail({
-          from, to, subject, text, replyTo: replyTo || from,
+          from, to, subject, text, html, replyTo: replyTo || from,
           cc:  cc.length  ? cc  : undefined,
           bcc: bcc.length ? bcc : undefined,
           ...thread,
-          attachments: attachments.map(a => ({
-            filename: a.filename,
-            content:  Buffer.from(a.data, 'base64'),
-            contentType: a.contentType,
-          })),
+          attachments: [
+            ...attachments.map(a => ({
+              filename: a.filename,
+              content:  Buffer.from(a.data, 'base64'),
+              contentType: a.contentType,
+            })),
+            ...inlineImages.map(i => ({
+              filename: i.filename,
+              content:  Buffer.from(i.data, 'base64'),
+              contentType: i.contentType,
+              cid: i.cid,
+              contentDisposition: 'inline',
+            })),
+          ],
         })
-        logSentItem({ from, to, cc, bcc, replyTo, subject, text, attachmentCount: attachments.length })
+        logSentItem({ from, to, cc, bcc, replyTo, subject, text, html, attachmentCount: attachments.length })
         if (inReplyToId) mailbox.markReplied(inReplyToId)
         return send(res, 200, { sent: true, via: 'smtp' }, req)
       }
@@ -466,6 +497,7 @@ createServer(async (req, res) => {
         replyTo: r.reply_to,
         subject: r.subject,
         body: r.body,
+        html: r.body_html || null,
         attachmentCount: r.attachment_count,
       }))
       return send(res, 200, { items, total }, req)

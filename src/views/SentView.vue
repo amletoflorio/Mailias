@@ -65,7 +65,14 @@
 
         <Transition name="expand">
           <div v-if="expandedId === item.id" class="sent-item-expanded" @click.stop>
-            <div class="sent-item-body">{{ item.body }}</div>
+            <iframe
+              v-if="item.html"
+              class="sent-item-frame"
+              sandbox="allow-popups allow-popups-to-escape-sandbox"
+              referrerpolicy="no-referrer"
+              :srcdoc="frameDoc(item.html)"
+            ></iframe>
+            <div v-else class="sent-item-body">{{ item.body }}</div>
             <button class="btn btn-ghost btn-sm sent-copy-btn" @click="copyBody(item)">
               {{ t('sent.copyBtn') }}
             </button>
@@ -129,6 +136,13 @@ watch(search, (v) => {
   }, 300)
 })
 onBeforeUnmount(() => clearTimeout(searchTimer))
+
+// Sent HTML is rendered in a script-less sandbox, like received mail.
+function frameDoc(html) {
+  return `<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; form-action 'none'">`
+    + '<meta charset="utf-8"><base target="_blank"><style>body{margin:12px;background:#fff;color:#111;overflow-wrap:anywhere}img{max-width:100%}</style>'
+    + html
+}
 
 function toggle(id) {
   // Don't collapse/expand when the click ends a text selection (e.g. selecting the subject)
@@ -201,6 +215,11 @@ onMounted(() => store.fetchSent(search.value.trim()))
 .sent-item-date { font-size: 11px; color: var(--muted); margin-top: 2px; }
 
 .sent-item-expanded { cursor: auto; }
+.sent-item-frame {
+  display: block; width: 100%; height: 50vh; margin-top: 14px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: #fff;
+  resize: vertical;
+}
 .sent-copy-btn { margin-top: 12px; }
 
 .sent-item-body {

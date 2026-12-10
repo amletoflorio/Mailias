@@ -59,14 +59,16 @@ export function useCloudflare() {
 
   // ── SEND EMAIL ───────────────────────────────────────────────────────────
 
-  async function sendEmail({ from, to, cc, bcc, subject, body, replyTo, inReplyToId, attachments = [] }) {
+  async function sendEmail({ from, to, cc, bcc, subject, body, html, inlineImages = [], replyTo, inReplyToId, attachments = [] }) {
     const { data } = await apiClient().post('/send', {
       from,   // one of your aliases, e.g. info@yourdomain.com
       to,     // comma-separated list or array
       cc,
       bcc,
       subject,
-      body,
+      body,   // plain-text alternative
+      html,   // rich HTML version (optional)
+      inlineImages, // [{ cid, filename, contentType, data }] referenced as cid: in html
       replyTo,
       inReplyToId,
       attachments,

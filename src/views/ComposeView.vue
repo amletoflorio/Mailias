@@ -95,7 +95,7 @@
         <!-- Body -->
         <div class="field">
           <label class="label">{{ t('compose.body') }}</label>
-          <textarea class="textarea" v-model="form.body" :placeholder="t('compose.bodyPlaceholder')" style="min-height:220px"></textarea>
+          <RichEditor v-model="form.body" :placeholder="t('compose.bodyPlaceholder')" @submit="send" />
         </div>
 
         <!-- Attachments -->
@@ -133,9 +133,6 @@
 
         <!-- Actions bar -->
         <div style="display:flex;align-items:center;justify-content:flex-end;gap:12px;padding-top:8px">
-          <span v-if="charCount > 0" class="mono" style="font-size:11px;color:var(--muted)">
-            {{ t('compose.chars', { n: charCount }) }}
-          </span>
           <span v-if="attachments.length" class="mono" style="font-size:11px;color:var(--muted)">
             {{ attachments.length > 1 ? t('compose.attachmentCountPlural', { n: attachments.length }) : t('compose.attachmentCount', { n: attachments.length }) }} · {{ formatSize(totalSize) }}
           </span>
@@ -163,6 +160,8 @@ import { useI18n } from 'vue-i18n'
 import { useAliasStore } from '@/stores/aliases'
 import { useInboxStore } from '@/stores/inbox'
 import { useCloudflare } from '@/composables/useCloudflare'
+import RichEditor from '@/components/RichEditor.vue'
+import { toEmailHtml, htmlToText, escapeHtml } from '@/utils/emailHtml'
 
 const { t } = useI18n()
 const aliasStore = useAliasStore()
@@ -244,7 +243,6 @@ function handleClickOutside(e) {
 // ── Attachments ───────────────────────────────────────────────────────────────
 
 const MAX_TOTAL = 10 * 1024 * 1024
-const charCount  = computed(() => form.value.body.length)
 const totalSize  = computed(() => attachments.value.reduce((sum, f) => sum + f.size, 0))
 const canSend    = computed(() => form.value.from && form.value.to && form.value.subject && form.value.body)
 
@@ -315,11 +313,13 @@ function applyPendingReply() {
   form.value.to = item.replyTo || item.from || ''
   const subject = item.subject || ''
   form.value.subject = /^re:/i.test(subject) ? subject : `Re: ${subject}`
-  const quoted = (item.text || '').split('\n').map(l => `> ${l}`).join('\n')
-  form.value.body = `\n\n${t('compose.quoteHeader', {
+  const header = t('compose.quoteHeader', {
     date: new Date(item.createdAt).toLocaleString(),
     name: item.fromName || item.from,
-  })}\n${quoted}`
+  })
+  const quoted = (item.text || '').replace(/\r\n?/g, '\n').trim().split('\n')
+    .map(l => `<p>${escapeHtml(l)}</p>`).join('')
+  form.value.body = `<p></p><p></p><p>${escapeHtml(header)}</p><blockquote>${quoted || '<p></p>'}</blockquote>`
   replyingToId.value = item.id
   inboxStore.clearPendingReply()
 }
@@ -335,13 +335,16 @@ async function send() {
         data: await fileToBase64(f),
       }))
     )
+    const { html, inlineImages } = toEmailHtml(form.value.body)
     await sendEmail({
       from: form.value.from,
       to: form.value.to,
       cc: form.value.cc || undefined,
       bcc: form.value.bcc || undefined,
       subject: form.value.subject,
-      body: form.value.body,
+      body: htmlToText(form.value.body),
+      html,
+      inlineImages,
       replyTo: form.value.replyTo || form.value.from,
       inReplyToId: replyingToId.value || undefined,
       attachments: encoded,

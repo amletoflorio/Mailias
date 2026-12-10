@@ -63,6 +63,29 @@ export default {
     quoteHeader: 'Il {date}, {name} ha scritto:',
   },
 
+  // Rich text editor
+  editor: {
+    undo: 'Annulla', redo: 'Ripeti',
+    blockType: 'Stile paragrafo', paragraph: 'Normale', heading: 'Titolo {n}', codeBlock: 'Blocco codice',
+    fontFamily: 'Carattere', defaultFont: 'Carattere', fontSize: 'Dimensione', size: 'Dim.',
+    bold: 'Grassetto', italic: 'Corsivo', underline: 'Sottolineato', strike: 'Barrato',
+    subscript: 'Pedice', superscript: 'Apice', code: 'Codice in linea',
+    textColor: 'Colore testo', highlight: 'Evidenziatore', custom: 'Personalizzato', reset: 'Rimuovi',
+    align_left: 'Allinea a sinistra', align_center: 'Centra', align_right: 'Allinea a destra', align_justify: 'Giustifica',
+    bulletList: 'Elenco puntato', orderedList: 'Elenco numerato', indent: 'Aumenta rientro', outdent: 'Riduci rientro',
+    quote: 'Citazione', hr: 'Linea orizzontale',
+    link: 'Link', linkText: 'Testo del link (opzionale)', apply: 'Applica', unlink: 'Rimuovi link',
+    image: 'Immagine', uploadImage: 'Carica immagine…', or: 'oppure da URL', original: 'Originale', remove: 'Elimina',
+    table: 'Tabella', pickSize: 'Scegli dimensione',
+    rowAbove: '+ Riga sopra', rowBelow: '+ Riga sotto', colLeft: '+ Colonna a sx', colRight: '+ Colonna a dx',
+    headerRow: 'Intestazione', mergeSplit: 'Unisci/dividi celle',
+    deleteRow: 'Elimina riga', deleteCol: 'Elimina colonna', deleteTable: 'Elimina tabella',
+    emoji: 'Emoji', clear: 'Rimuovi formattazione', source: 'Codice HTML',
+    fullscreen: 'Schermo intero', exitFullscreen: 'Esci da schermo intero',
+    words: '{n} parole', chars: '{n} caratteri',
+    hint: 'Ctrl+Invio per inviare · incolla o trascina immagini nel testo',
+  },
+
   // Inbox view (reply-by-forward)
   inbox: {
     title: 'Posta in arrivo',

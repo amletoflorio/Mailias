@@ -60,6 +60,29 @@ export default {
     quoteHeader: 'On {date}, {name} wrote:',
   },
 
+  // Rich text editor
+  editor: {
+    undo: 'Undo', redo: 'Redo',
+    blockType: 'Paragraph style', paragraph: 'Normal', heading: 'Heading {n}', codeBlock: 'Code block',
+    fontFamily: 'Font', defaultFont: 'Font', fontSize: 'Size', size: 'Size',
+    bold: 'Bold', italic: 'Italic', underline: 'Underline', strike: 'Strikethrough',
+    subscript: 'Subscript', superscript: 'Superscript', code: 'Inline code',
+    textColor: 'Text color', highlight: 'Highlight', custom: 'Custom', reset: 'Remove',
+    align_left: 'Align left', align_center: 'Center', align_right: 'Align right', align_justify: 'Justify',
+    bulletList: 'Bulleted list', orderedList: 'Numbered list', indent: 'Increase indent', outdent: 'Decrease indent',
+    quote: 'Quote', hr: 'Horizontal line',
+    link: 'Link', linkText: 'Link text (optional)', apply: 'Apply', unlink: 'Remove link',
+    image: 'Image', uploadImage: 'Upload image…', or: 'or from URL', original: 'Original', remove: 'Delete',
+    table: 'Table', pickSize: 'Pick a size',
+    rowAbove: '+ Row above', rowBelow: '+ Row below', colLeft: '+ Column left', colRight: '+ Column right',
+    headerRow: 'Header row', mergeSplit: 'Merge/split cells',
+    deleteRow: 'Delete row', deleteCol: 'Delete column', deleteTable: 'Delete table',
+    emoji: 'Emoji', clear: 'Clear formatting', source: 'HTML source',
+    fullscreen: 'Fullscreen', exitFullscreen: 'Exit fullscreen',
+    words: '{n} words', chars: '{n} characters',
+    hint: 'Ctrl+Enter to send · paste or drop images into the text',
+  },
+
   // Inbox view (reply-by-forward)
   inbox: {
     title: 'Inbox',
