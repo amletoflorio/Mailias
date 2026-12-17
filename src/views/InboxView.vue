@@ -52,7 +52,10 @@
           <h2 class="page-title">{{ t('inbox.title') }}</h2>
           <p class="page-subtitle">{{ t('inbox.subtitle', { total: store.total, unread: store.unread }) }}</p>
         </div>
-        <button class="btn btn-ghost btn-sm" :disabled="store.loading" @click="store.fetchInbox()">{{ t('inbox.refreshBtn') }}</button>
+        <div class="inbox-header-actions">
+          <button class="btn btn-ghost btn-sm" :disabled="!store.unread || busy" @click="markAllRead">{{ t('inbox.markAllReadBtn') }}</button>
+          <button class="btn btn-ghost btn-sm" :disabled="store.loading" @click="store.fetchInbox()">{{ t('inbox.refreshBtn') }}</button>
+        </div>
       </div>
 
       <input class="input inbox-search" type="search" v-model="search" :placeholder="t('inbox.searchPlaceholder')" autocomplete="off" />
@@ -71,22 +74,45 @@
       </div>
 
       <div v-else class="inbox-list">
-        <button
+        <div class="inbox-bulk">
+          <label class="inbox-check">
+            <input
+              type="checkbox" :checked="allSelected" :indeterminate.prop="someSelected"
+              @change="toggleAll($event.target.checked)" :aria-label="t('inbox.selectAll')"
+            />
+            <span>{{ selected.size ? t('inbox.selectedCount', { n: selected.size }) : t('inbox.selectAll') }}</span>
+          </label>
+          <template v-if="selected.size">
+            <button class="btn btn-ghost btn-sm" @click="selected = new Set()">{{ t('inbox.clearSelectionBtn') }}</button>
+            <button class="btn btn-ghost btn-sm msg-delete" :disabled="busy" @click="bulkDeleteOpen = true">
+              {{ t('inbox.deleteSelectedBtn', { n: selected.size }) }}
+            </button>
+          </template>
+        </div>
+
+        <div
           v-for="item in store.items" :key="item.id"
-          class="card inbox-item" :class="{ 'inbox-item--unread': !item.read }"
-          @click="open(item)"
+          class="inbox-row" :class="{ 'inbox-row--selected': selected.has(item.id) }"
         >
-          <span class="inbox-item-top">
-            <span class="inbox-item-from">{{ item.fromName || item.from || t('inbox.unknown') }}</span>
-            <span class="inbox-item-date mono">{{ formatDate(item.createdAt) }}</span>
-          </span>
-          <span class="inbox-item-subject">
-            <span v-if="item.repliedAt" :title="t('inbox.replied')">↩ </span>{{ item.subject || t('inbox.noSubject') }}
-            <span v-if="item.attachmentCount"> 📎</span>
-          </span>
-          <span class="inbox-item-snippet">{{ item.snippet }}</span>
-          <span class="inbox-item-alias mono">{{ item.alias }}</span>
-        </button>
+          <label class="inbox-check inbox-row-check">
+            <input type="checkbox" :checked="selected.has(item.id)" @change="toggle(item.id)" />
+          </label>
+          <button
+            class="card inbox-item" :class="{ 'inbox-item--unread': !item.read }"
+            @click="open(item)"
+          >
+            <span class="inbox-item-top">
+              <span class="inbox-item-from">{{ item.fromName || item.from || t('inbox.unknown') }}</span>
+              <span class="inbox-item-date mono">{{ formatDate(item.createdAt) }}</span>
+            </span>
+            <span class="inbox-item-subject">
+              <span v-if="item.repliedAt" :title="t('inbox.replied')">↩ </span>{{ item.subject || t('inbox.noSubject') }}
+              <span v-if="item.attachmentCount"> 📎</span>
+            </span>
+            <span class="inbox-item-snippet">{{ item.snippet }}</span>
+            <span class="inbox-item-alias mono">{{ item.alias }}</span>
+          </button>
+        </div>
 
         <button v-if="store.hasMore" class="btn btn-ghost btn-sm" style="align-self:center" :disabled="store.loadingMore" @click="store.loadMore">
           {{ t('inbox.loadMore', { n: store.total - store.items.length }) }}
@@ -108,7 +134,21 @@
     </Transition>
 
     <Transition name="fade">
+      <div v-if="bulkDeleteOpen" class="modal-backdrop" @click.self="bulkDeleteOpen = false">
+        <div class="modal-box">
+          <p style="font-size:14px;margin-bottom:8px">{{ t('inbox.deleteManyConfirmTitle', { n: selected.size }) }}</p>
+          <p style="font-size:13px;color:var(--muted);margin-bottom:24px">{{ t('inbox.deleteConfirmBody') }}</p>
+          <div style="display:flex;gap:10px">
+            <button class="btn btn-ghost btn-sm" style="flex:1" @click="bulkDeleteOpen = false">{{ t('inbox.cancelBtn') }}</button>
+            <button class="btn btn-sm" style="flex:1;background:var(--red);color:#fff;border:none" :disabled="busy" @click="doBulkDelete">{{ t('inbox.deleteBtn') }}</button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
+    <Transition name="fade">
       <div v-if="toast" class="toast toast-error">✕ {{ toast }}</div>
+      <div v-else-if="notice" class="toast toast-success">✓ {{ notice }}</div>
     </Transition>
   </div>
 </template>
@@ -130,6 +170,51 @@ const showImages   = ref(false)
 const deleteTarget = ref(null)
 const toast        = ref('')
 const search       = ref(store.query)
+const notice       = ref('')
+const busy         = ref(false)
+const selected     = ref(new Set())
+const bulkDeleteOpen = ref(false)
+
+// Drop selections that are no longer in the list (search, filter, refresh)
+watch(() => store.items, items => {
+  const ids = new Set(items.map(i => i.id))
+  const kept = [...selected.value].filter(id => ids.has(id))
+  if (kept.length !== selected.value.size) selected.value = new Set(kept)
+})
+const allSelected  = computed(() => store.items.length > 0 && store.items.every(i => selected.value.has(i.id)))
+const someSelected = computed(() => selected.value.size > 0 && !allSelected.value)
+
+function toggle(id) {
+  const s = new Set(selected.value)
+  s.has(id) ? s.delete(id) : s.add(id)
+  selected.value = s
+}
+function toggleAll(on) { selected.value = on ? new Set(store.items.map(i => i.id)) : new Set() }
+
+function showNotice(msg) {
+  notice.value = msg
+  setTimeout(() => { notice.value = '' }, 2500)
+}
+
+async function markAllRead() {
+  busy.value = true
+  try {
+    await store.markAllRead()
+    showNotice(t('inbox.markAllReadDone'))
+  } catch (e) { showError(e, t('inbox.markAllReadError')) }
+  finally { busy.value = false }
+}
+
+async function doBulkDelete() {
+  const ids = [...selected.value]
+  busy.value = true
+  try {
+    await store.removeMany(ids)
+    selected.value = new Set()
+    showNotice(t('inbox.deleteManyDone', { n: ids.length }))
+  } catch (e) { showError(e, t('inbox.deleteError')) }
+  finally { busy.value = false; bulkDeleteOpen.value = false }
+}
 
 let searchTimer = null
 watch(search, v => {
@@ -209,6 +294,14 @@ onMounted(() => store.fetchInbox())
 .inbox-search { width: 100%; margin-bottom: 10px; }
 .inbox-filters { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
 .inbox-list { display: flex; flex-direction: column; gap: 8px; }
+.inbox-header-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.inbox-bulk { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 32px; padding-left: 2px; }
+.inbox-check { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); cursor: pointer; }
+.inbox-check input { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; margin: 0; }
+.inbox-row { display: flex; align-items: stretch; gap: 10px; }
+.inbox-row-check { padding: 0 2px; flex-shrink: 0; }
+.inbox-row .inbox-item { flex: 1; min-width: 0; }
+.inbox-row--selected .inbox-item { border-color: var(--accent); }
 
 .inbox-item {
   display: flex; flex-direction: column; gap: 4px; width: 100%;

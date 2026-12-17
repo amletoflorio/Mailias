@@ -356,6 +356,17 @@ createServer(async (req, res) => {
       return send(res, 200, { unread: mailbox.unreadCount() }, req)
     }
 
+    if (path === '/messages/read-all' && req.method === 'POST') {
+      return send(res, 200, { updated: mailbox.markAllRead() }, req)
+    }
+    // POST /messages/delete { ids: [...] } — bulk delete of the selected emails
+    if (path === '/messages/delete' && req.method === 'POST') {
+      const { ids } = await readBody(req)
+      if (!Array.isArray(ids) || !ids.length || ids.length > 1000 || !ids.every(i => typeof i === 'string'))
+        return send(res, 400, { error: 'ids must be a non-empty array of strings' }, req)
+      return send(res, 200, { deleted: mailbox.removeMany(ids) }, req)
+    }
+
     const attMatch = path.match(/^\/messages\/([^/]+)\/attachments\/(\d+)$/)
     if (attMatch && req.method === 'GET') {
       const att = mailbox.attachment(attMatch[1], Number(attMatch[2]))

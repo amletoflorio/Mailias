@@ -83,12 +83,26 @@ export const useInboxStore = defineStore('inbox', () => {
     total.value = Math.max(0, total.value - 1)
   }
 
+  async function markAllRead() {
+    await api.markAllMessagesRead()
+    items.value.forEach(i => { i.read = true })
+    unread.value = 0
+    // Under the "unread" filter every row just stopped matching
+    if (filter.value === 'unread') await fetchInbox({ silent: true })
+  }
+
+  async function removeMany(ids) {
+    await api.deleteMessages(ids)
+    // Reload rather than patch locally: keeps total/unread exact and refills the page
+    await fetchInbox({ silent: true })
+  }
+
   function setPendingReply(item) { pendingReply.value = item }
   function clearPendingReply()   { pendingReply.value = null }
 
   return {
     items, total, unread, query, filter, loading, loadingMore, error, hasMore,
-    fetchInbox, loadMore, refreshUnread, setRead, remove,
+    fetchInbox, loadMore, refreshUnread, setRead, remove, markAllRead, removeMany,
     pendingReply, setPendingReply, clearPendingReply,
   }
 })

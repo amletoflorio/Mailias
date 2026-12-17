@@ -181,12 +181,23 @@ export function createMailbox(db) {
   const setRead = (id, read) =>
     db.prepare('UPDATE messages SET read = ? WHERE id = ?').run(read ? 1 : 0, id).changes > 0
 
+  const markAllRead = () =>
+    db.prepare('UPDATE messages SET read = 1 WHERE read = 0').run().changes
+
   const markReplied = id =>
     db.prepare('UPDATE messages SET replied_at = ?, read = 1 WHERE id = ?').run(Date.now(), id)
 
   const remove = db.transaction(id => {
     db.prepare('DELETE FROM message_attachments WHERE message_id = ?').run(id)
     db.prepare('DELETE FROM messages WHERE id = ?').run(id)
+  })
+
+  const removeMany = db.transaction(ids => {
+    const delAtt = db.prepare('DELETE FROM message_attachments WHERE message_id = ?')
+    const delMsg = db.prepare('DELETE FROM messages WHERE id = ?')
+    let n = 0
+    for (const id of ids) { delAtt.run(id); n += delMsg.run(id).changes }
+    return n
   })
 
   // In-Reply-To / References keep the reply in the recipient's thread.
@@ -196,5 +207,5 @@ export function createMailbox(db) {
     return { inReplyTo: r.message_id, references: `${r.refs || ''} ${r.message_id}`.trim().replace(/\s+/g, ' ') }
   }
 
-  return { storeRaw, storeForwarded, list, get, attachment, setRead, markReplied, remove, threadHeaders, unreadCount }
+  return { storeRaw, storeForwarded, list, get, attachment, setRead, markAllRead, markReplied, remove, removeMany, threadHeaders, unreadCount }
 }

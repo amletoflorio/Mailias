@@ -113,6 +113,15 @@ export default {
     imagesBlocked: 'Remote images blocked (they can track opens)',
     showImagesBtn: 'Show images',
     loadMore: 'Load more ({n})',
+    markAllReadBtn: 'Mark all as read',
+    markAllReadDone: 'All emails marked as read',
+    markAllReadError: 'Could not mark as read',
+    selectAll: 'Select all',
+    selectedCount: '{n} selected',
+    clearSelectionBtn: 'Clear',
+    deleteSelectedBtn: 'Delete ({n})',
+    deleteManyConfirmTitle: 'Delete {n} emails?',
+    deleteManyDone: '{n} emails deleted',
   },
 
   // Aliases view

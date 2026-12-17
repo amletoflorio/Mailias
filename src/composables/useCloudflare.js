@@ -101,6 +101,16 @@ export function useCloudflare() {
     await apiClient().delete(`/messages/${id}`)
   }
 
+  async function markAllMessagesRead() {
+    const { data } = await apiClient().post('/messages/read-all')
+    return data.updated
+  }
+
+  async function deleteMessages(ids) {
+    const { data } = await apiClient().post('/messages/delete', { ids })
+    return data.deleted
+  }
+
   async function downloadAttachment(id, idx) {
     const { data } = await apiClient().get(`/messages/${id}/attachments/${idx}`, { responseType: 'blob' })
     return data
@@ -131,6 +141,8 @@ export function useCloudflare() {
     getMessage,
     setMessageRead,
     deleteMessage,
+    markAllMessagesRead,
+    deleteMessages,
     downloadAttachment,
     getSent,
     deleteSentItem,

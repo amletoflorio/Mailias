@@ -116,6 +116,15 @@ export default {
     imagesBlocked: 'Immagini remote bloccate (possono tracciare l’apertura)',
     showImagesBtn: 'Mostra immagini',
     loadMore: 'Carica altre ({n})',
+    markAllReadBtn: 'Segna tutte come lette',
+    markAllReadDone: 'Tutte le email segnate come lette',
+    markAllReadError: 'Errore nel segnare come lette',
+    selectAll: 'Seleziona tutte',
+    selectedCount: '{n} selezionate',
+    clearSelectionBtn: 'Deseleziona',
+    deleteSelectedBtn: 'Elimina ({n})',
+    deleteManyConfirmTitle: 'Eliminare {n} email?',
+    deleteManyDone: '{n} email eliminate',
   },
 
   // Aliases view
